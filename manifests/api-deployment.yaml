@@ -1,0 +1,119 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopnow-api
+  namespace: shopnow
+  labels:
+    app: shopnow-api
+    version: "1.0.0"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: shopnow-api
+  template:
+    metadata:
+      labels:
+        app: shopnow-api
+    spec:
+      containers:
+        - name: api
+          image: golang:1.24-alpine
+          command: ["/bin/sh", "-c", "cd /app && go run server.go"]
+          ports:
+            - containerPort: 8080
+          env:
+            - name: WORK_ITERATIONS
+              value: "1000"
+            - name: GOMAXPROCS
+              value: "2"
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            failureThreshold: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          volumeMounts:
+            - name: app-code
+              mountPath: /app
+      volumes:
+        - name: app-code
+          configMap:
+            name: shopnow-api-code
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shopnow-api-code
+  namespace: shopnow
+data:
+  server.go: |
+    package main
+
+    import (
+      "crypto/sha256"
+      "encoding/json"
+      "fmt"
+      "log"
+      "net/http"
+      "os"
+      "strconv"
+      "time"
+    )
+
+    var iterations int
+
+    func init() {
+      iterations = 500000
+      if v := os.Getenv("WORK_ITERATIONS"); v != "" {
+        if n, err := strconv.Atoi(v); err == nil {
+          iterations = n
+        }
+      }
+    }
+
+    func healthHandler(w http.ResponseWriter, r *http.Request) {
+      w.Header().Set("Content-Type", "application/json")
+      fmt.Fprintf(w, `{"status":"ok","version":"1.0.0"}`)
+    }
+
+    func workHandler(w http.ResponseWriter, r *http.Request) {
+      start := time.Now()
+      data := []byte("shopnow-seed")
+      for i := 0; i < iterations; i++ {
+        h := sha256.Sum256(data)
+        data = h[:]
+      }
+      elapsed := time.Since(start).Milliseconds()
+      w.Header().Set("Content-Type", "application/json")
+      json.NewEncoder(w).Encode(map[string]interface{}{
+        "computed":    true,
+        "iterations":  iterations,
+        "duration_ms": elapsed,
+        "checksum":    fmt.Sprintf("%x", data),
+      })
+    }
+
+    func main() {
+      log.Printf("ShopNow API starting — %d iterations per /work request", iterations)
+      http.HandleFunc("/health", healthHandler)
+      http.HandleFunc("/work", workHandler)
+      log.Printf("Listening on :8080")
+      if err := http.ListenAndServe(":8080", nil); err != nil {
+        log.Fatal(err)
+      }
+    }
